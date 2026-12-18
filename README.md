@@ -1,4 +1,4 @@
- FileWatch – File Integrity Monitor
+Hashing Files in Python
 
 SkillMe Cybersecurity Internship | Week 1
 
