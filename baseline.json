@@ -1,0 +1,13 @@
+{
+  "algorithm": "SHA-256",
+  "created_at": "2026-12-18T20:23:07+00:00",
+  "files": {
+    "file1.txt": "e5f33c57a7cc1183576813b1c5c95177b78c0a91bd88333fc45ec4988cb2aae5",
+    "file2.txt": "634b0e41949e70c2f45735c7564d77b053c6323211c7ef4be91a1e7939dd6868",
+    "file3.txt": "49c37d3c6bcd97c36ff937703685035826589d4e6fd4a20fc9294efeb4213f1e",
+    "file4.txt": "b6dd878fab76b8379b87124b2de3611c18d32a574c2d1f5c5e99a9dc5441924c",
+    "file5.txt": "79bcce95c84d86da8899ad84afe2cf48a4c17407e9d7f6b32a4722ffe83bb875",
+    "file6.txt": "bc3a59f03277fc176453315f8627488ded6aa32ad4b4d26a7549632dab81fb96"
+  },
+  "schema_version": 1
+}
