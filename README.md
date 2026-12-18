@@ -1,44 +1,14 @@
-# FileWatch - Week 1
+# FileWatch: File Integrity Monitor
 
-A simple Python project that calculates SHA-256 hashes for files in the `test_folder` directory.
+This Week 1 project calculates SHA-256 hashes for files in `test_folder` to demonstrate how hashes can help detect file changes.
 
-## Purpose
+## Ethical use
 
-Week 1 introduces file integrity basics. SHA-256 creates a unique hash for a file's contents. If the file changes, its hash should change.
+Only monitor systems and folders you own or have permission to use. Scanning or attacking systems without authorization is illegal. This tool is intended to monitor your own test folder.
 
-## Requirements
+## Run the script
 
-- Python 3
-- Kali Linux or another Linux distribution
-
-## Run
+Add 5–10 small text files to `test_folder`, then run:
 
 ```bash
-cd Cybersecurity-Internship-Week-1-project
-python3 filewatch.py hash
-```
-
-Compare a file hash with the system `sha256sum` command:
-
-```bash
-sha256sum test_folder/file1.txt
-```
-
-## Test a Change
-
-Make a small change to the sample file:
-
-```bash
-echo "changed" >> test_folder/file1.txt
-python3 filewatch.py hash
-```
-
-Restore the sample file if needed:
-
-```bash
-git restore test_folder/file1.txt
-```
-
-## Ethical Use
-
-Only monitor files and folders that you own or are authorized to use.
+python filewatch.py
