@@ -1,34 +1,44 @@
-# FileWatch: File Integrity Monitor
+# FileWatch - Week 1
 
-A small Python cybersecurity learning project that monitors a folder you own or are explicitly authorized to monitor. It uses SHA-256 hashes to identify added, modified, and deleted files.
+A simple Python project that calculates SHA-256 hashes for files in the `test_folder` directory.
 
-## Ethical and legal use
+## Purpose
 
-Only monitor files and folders that you own or have written permission to use. Scanning or attacking systems you do not own or have written permission to test may be illegal. This project is configured to use the sample `test_folder`; do not point it at another person's files or a system directory.
+Week 1 introduces file integrity basics. SHA-256 creates a unique hash for a file's contents. If the file changes, its hash should change.
 
+## Requirements
 
-## Setup on Kali Linux
+- Python 3
+- Kali Linux or another Linux distribution
 
-Python's standard library is enough for hashing, baselines, monitoring, logs, and tests. Flask is needed only for the Week 4 web dashboard.
+## Run
 
 ```bash
-sudo apt update
-sudo apt install -y python3 python3-venv
-cd FileWatch
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
+cd Cybersecurity-Internship-Week-1-project
+python3 filewatch.py hash
 ```
 
-If you are only doing Weeks 1–3, you can skip installing Flask and run the project with `python3` from the system Python.
-
-## Week 1 — Hashing files in Python
+Compare a file hash with the system `sha256sum` command:
 
 ```bash
-python3 filewatch.py hash
 sha256sum test_folder/file1.txt
 ```
 
-`hash` reads each file in binary mode and computes SHA-256 in 4096-byte chunks. A one-character content change should produce a different digest; unchanged content should produce the same digest.
+## Test a Change
 
-tHub repository and LinkedIn demo post URL submitted through the SkillMe dashboard
+Make a small change to the sample file:
+
+```bash
+echo "changed" >> test_folder/file1.txt
+python3 filewatch.py hash
+```
+
+Restore the sample file if needed:
+
+```bash
+git restore test_folder/file1.txt
+```
+
+## Ethical Use
+
+Only monitor files and folders that you own or are authorized to use.
