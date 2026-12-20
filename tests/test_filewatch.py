@@ -1,7 +1,8 @@
 import hashlib
-import tempfile
-import unittest
+import json
 from pathlib import Path
+
+import pytest
 
 from filewatch import (
     compare_snapshots,
@@ -12,68 +13,100 @@ from filewatch import (
 )
 
 
-class FileWatchTests(unittest.TestCase):
-    def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp_dir.name)
+def test_hash_file_returns_sha256(tmp_path):
+    sample = tmp_path / "sample.txt"
+    sample.write_text("hello FileWatch", encoding="utf-8")
 
-    def tearDown(self):
-        self.temp_dir.cleanup()
+    expected = hashlib.sha256(b"hello FileWatch").hexdigest()
 
-    def test_sha256_matches_standard_library(self):
-        file_path = self.root / "sample.txt"
-        file_path.write_text("hello filewatch", encoding="utf-8")
-        expected = hashlib.sha256(b"hello filewatch").hexdigest()
-        self.assertEqual(hash_file(file_path), expected)
-
-    def test_same_content_has_same_hash(self):
-        file_path = self.root / "same.txt"
-        file_path.write_text("unchanged", encoding="utf-8")
-        self.assertEqual(hash_file(file_path), hash_file(file_path))
-
-    def test_one_character_change_changes_hash(self):
-        file_path = self.root / "change.txt"
-        file_path.write_text("FileWatch", encoding="utf-8")
-        original = hash_file(file_path)
-        file_path.write_text("fileWatch", encoding="utf-8")
-        self.assertNotEqual(original, hash_file(file_path))
-
-    def test_missing_file_returns_none_without_crashing(self):
-        self.assertIsNone(hash_file(self.root / "does-not-exist.txt"))
-
-    def test_scan_finds_files_using_relative_paths(self):
-        (self.root / "sub").mkdir()
-        (self.root / "sub" / "nested.txt").write_text("nested", encoding="utf-8")
-        snapshot = scan_folder(self.root)
-        self.assertIn("sub/nested.txt", snapshot)
-
-    def test_ignore_patterns_skip_matching_files_and_directories(self):
-        (self.root / "keep.txt").write_text("keep", encoding="utf-8")
-        (self.root / "skip.tmp").write_text("skip", encoding="utf-8")
-        (self.root / ".git").mkdir()
-        (self.root / ".git" / "config").write_text("skip", encoding="utf-8")
-        snapshot = scan_folder(self.root, ["*.tmp", ".git"])
-        self.assertEqual(list(snapshot), ["keep.txt"])
-
-    def test_compare_detects_added_modified_and_deleted(self):
-        previous = {"same.txt": "a", "changed.txt": "old", "gone.txt": "x"}
-        current = {"same.txt": "a", "changed.txt": "new", "new.txt": "y"}
-        changes = compare_snapshots(previous, current)
-        self.assertEqual(changes["added"], ["new.txt"])
-        self.assertEqual(changes["modified"], ["changed.txt"])
-        self.assertEqual(changes["deleted"], ["gone.txt"])
-
-    def test_unchanged_snapshot_has_no_changes(self):
-        snapshot = {"a.txt": "abc"}
-        self.assertEqual(compare_snapshots(snapshot, snapshot),
-                         {"added": [], "modified": [], "deleted": []})
-
-    def test_baseline_can_be_saved_and_loaded(self):
-        baseline_path = self.root / "baseline.json"
-        sample = {"one.txt": "a" * 64}
-        save_baseline(sample, baseline_path)
-        self.assertEqual(load_baseline(baseline_path), sample)
+    assert hash_file(sample) == expected
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+def test_one_character_change_changes_hash(tmp_path):
+    sample = tmp_path / "sample.txt"
+    sample.write_text("FileWatch", encoding="utf-8")
+    original_hash = hash_file(sample)
+
+    sample.write_text("fileWatch", encoding="utf-8")
+
+    assert hash_file(sample) != original_hash
+
+
+def test_missing_file_returns_none(tmp_path):
+    assert hash_file(tmp_path / "missing.txt") is None
+
+
+def test_scan_includes_nested_files_and_relative_paths(tmp_path):
+    nested = tmp_path / "subfolder" / "deeper"
+    nested.mkdir(parents=True)
+    sample = nested / "nested.txt"
+    sample.write_text("nested content", encoding="utf-8")
+
+    snapshot = scan_folder(tmp_path)
+
+    assert "subfolder/deeper/nested.txt" in snapshot
+    assert snapshot["subfolder/deeper/nested.txt"] == hashlib.sha256(
+        b"nested content"
+    ).hexdigest()
+
+
+def test_compare_detects_added_modified_and_deleted():
+    previous = {
+        "same.txt": "same-hash",
+        "changed.txt": "old-hash",
+        "deleted.txt": "gone-hash",
+    }
+    current = {
+        "same.txt": "same-hash",
+        "changed.txt": "new-hash",
+        "added.txt": "new-file-hash",
+    }
+
+    changes = compare_snapshots(previous, current)
+
+    assert changes == {
+        "added": ["added.txt"],
+        "modified": ["changed.txt"],
+        "deleted": ["deleted.txt"],
+    }
+
+
+def test_unchanged_folder_has_no_changes(tmp_path):
+    (tmp_path / "one.txt").write_text("unchanged", encoding="utf-8")
+    previous = scan_folder(tmp_path)
+    current = scan_folder(tmp_path)
+
+    assert compare_snapshots(previous, current) == {
+        "added": [],
+        "modified": [],
+        "deleted": [],
+    }
+
+
+def test_baseline_saves_and_loads_json(tmp_path):
+    baseline_path = tmp_path / "baseline.json"
+    snapshot = {"folder/file.txt": "a" * 64}
+
+    save_baseline(snapshot, baseline_path)
+
+    document = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert document["algorithm"] == "SHA-256"
+    assert document["files"] == snapshot
+    assert load_baseline(baseline_path) == snapshot
+
+
+def test_ignore_patterns_skip_files_and_directories(tmp_path):
+    (tmp_path / "keep.txt").write_text("keep", encoding="utf-8")
+    (tmp_path / "skip.tmp").write_text("skip", encoding="utf-8")
+    hidden = tmp_path / ".git"
+    hidden.mkdir()
+    (hidden / "config").write_text("ignore", encoding="utf-8")
+
+    snapshot = scan_folder(tmp_path, ["*.tmp", ".git"])
+
+    assert list(snapshot) == ["keep.txt"]
+
+
+def test_scan_missing_folder_raises_value_error(tmp_path):
+    with pytest.raises(ValueError, match="Folder does not exist"):
+        scan_folder(tmp_path / "does-not-exist")

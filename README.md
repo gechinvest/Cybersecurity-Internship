@@ -1,89 +1,248 @@
-Hashing Files in Python
+# FileWatch – File Integrity Monitor
 
-SkillMe Cybersecurity Internship | Week 1
+**SkillMe Cybersecurity Internship | Week 1 and Week 2**
 
- 1. Project Overview
+## 1. Project overview
 
-FileWatch is a simple Python tool that calculates SHA-256 hashes to check the integrity of files.
+FileWatch is a Python tool that checks the integrity of files using SHA-256 hashes.
 
-It demonstrates how changing even one character in a file produces a different hash.
+- **Week 1:** Calculate SHA-256 hashes and demonstrate that changing one character changes a file's hash.
+- **Week 2:** Save a baseline in `baseline.json` and detect files that are added, modified, or deleted.
 
- 2. Project Objectives
+## 2. Features
 
-- Calculate SHA-256 hashes of files.
-- Detect file changes by comparing hashes.
-- Understand cryptographic hashing.
-- Learn Python file handling.
-- Practice basic file integrity monitoring.
+- Calculate SHA-256 hashes using Python's `hashlib`.
+- Read files in 4096-byte chunks.
+- Scan the test folder and its subfolders.
+- Save and load a JSON baseline.
+- Detect added, modified, and deleted files.
+- Use relative paths in the baseline.
+- Run automated tests with `pytest`.
 
- 3. Technologies Used
+## 3. Technologies
 
 - Python 3
-- hashlib
-- pathlib
-- Kali Linux
+- `hashlib`
+- `pathlib` and `os.walk`
+- JSON
+- `pytest`
+- Windows 10/11 or Kali Linux
 
- 4. Project Structure
+## 4. Project structure
 
 ```text
 FileWatch/
 ├── filewatch.py
 ├── README.md
-├── before.txt
-├── after.txt
-├── run1.txt
-├── run2.txt
-└── test_folder/
-    ├── file1.txt
-    ├── file2.txt
-    ├── file3.txt
-    ├── file4.txt
-    ├── file5.txt
-    └── file6.txt
+├── baseline.json
+├── config.json
+├── requirements-dev.txt
+├── requirements.txt
+├── app.py
+├── .gitignore
+├── evidence/
+│   └── Week1_cybersecurity_internship_evidence.pdf
+├── test_folder/
+│   ├── file1.txt
+│   ├── file2.txt
+│   ├── file3.txt
+│   ├── file4.txt
+│   ├── file5.txt
+│   └── file6.txt
+└── tests/
+    └── test_filewatch.py
 ```
 
- 5. How to Run
+The evidence PDF is kept outside `test_folder` so it is not included in the monitored sample files.
 
-Open your terminal and enter the project directory:
+## 5. Setup on Windows 10/11
 
-```bash
-cd ~/FileWatch
+1. Install Python 3 from <https://www.python.org/downloads/windows/>. During setup, enable **Add Python to PATH**.
+2. Open PowerShell in the `FileWatch` folder.
+3. Check that Python is available:
+
+```powershell
+py --version
 ```
 
-Run the program:
+4. Create a virtual environment:
 
-```bash
-python3 filewatch.py
+```powershell
+py -3 -m venv .venv
 ```
 
-The program calculates and displays the SHA-256 hash of every file in `test_folder`.
+5. Install the test dependency:
 
- 6. Testing
+```powershell
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
 
-The project was tested by:
+You do not need to activate the virtual environment; the commands above call its Python directly.
 
-1. Calculating hashes for six sample files.
-2. Saving the original results.
-3. Changing one character in a sample file.
-4. Calculating the hashes again.
-5. Comparing the results before and after the change.
-6. Running the program twice to verify consistent results.
+## 6. Week 1 – Calculate file hashes
 
- 7. Expected Results
+In PowerShell, from the project folder, run:
 
-- Every sample file produces a SHA-256 hash.
-- Changing one character produces a different hash.
-- Unchanged files produce identical hashes across repeated runs.
+```powershell
+py filewatch.py hash
+```
 
- 8. Ethical and Legal Notice
+The program prints the SHA-256 hash of each readable file in `test_folder`.
 
-This tool is designed to monitor files in your own test folder.
+You can independently check one file on Windows with:
 
-Only monitor files and systems that you own or have written permission to use. Unauthorized scanning or testing may be illegal.
+```powershell
+Get-FileHash .\test_folder\file1.txt -Algorithm SHA256
+```
 
- 9. Author
+## 7. Week 2 – Create a baseline
 
-Geta Goadie
+Create or refresh the baseline:
 
-SkillMe Cybersecurity Internship – Week 1
+```powershell
+py filewatch.py baseline
+```
 
+This saves relative file paths and SHA-256 hashes in `baseline.json`.
+
+View the baseline:
+
+```powershell
+Get-Content .\baseline.json
+```
+
+## 8. Check for changes
+
+Compare the current folder with the saved baseline:
+
+```powershell
+py filewatch.py check
+```
+
+The report separates changes into:
+
+- **ADDED:** files present now but not in the baseline.
+- **MODIFIED:** files whose SHA-256 hash changed.
+- **DELETED:** files in the baseline that are no longer present.
+
+The `check` command does not replace the baseline. Run `baseline` again only when you intentionally want to create a new reference snapshot.
+
+## 9. Test added, modified, and deleted files (PowerShell)
+
+First, create a baseline and back up the files used for the demonstration:
+
+```powershell
+py filewatch.py baseline
+Copy-Item .\test_folder\file1.txt .\file1-backup.txt
+Copy-Item .\test_folder\file2.txt .\file2-backup.txt
+```
+
+Add a new file:
+
+```powershell
+Set-Content .\test_folder\new.txt "New test file"
+```
+
+Modify an existing file:
+
+```powershell
+Add-Content .\test_folder\file1.txt "Modified content for Week 2"
+```
+
+Delete an existing file:
+
+```powershell
+Remove-Item .\test_folder\file2.txt
+```
+
+Run the check:
+
+```powershell
+py filewatch.py check
+```
+
+You should see one entry under ADDED, one under MODIFIED, and one under DELETED.
+
+Restore the sample files after the demonstration:
+
+```powershell
+Remove-Item .\test_folder\new.txt
+Copy-Item .\file1-backup.txt .\test_folder\file1.txt -Force
+Copy-Item .\file2-backup.txt .\test_folder\file2.txt -Force
+Remove-Item .\file1-backup.txt, .\file2-backup.txt
+py filewatch.py baseline
+py filewatch.py check
+```
+
+The final check should report no changes.
+
+## 10. Test subfolders
+
+Create a nested sample file:
+
+```powershell
+New-Item -ItemType Directory -Force .\test_folder\subfolder | Out-Null
+Set-Content .\test_folder\subfolder\nested.txt "Nested file test"
+py filewatch.py baseline
+py filewatch.py check
+```
+
+To confirm the relative path is in the baseline:
+
+```powershell
+Select-String -Path .\baseline.json -Pattern "subfolder/nested.txt"
+```
+
+Clean up and refresh the baseline:
+
+```powershell
+Remove-Item .\test_folder\subfolder -Recurse -Force
+py filewatch.py baseline
+```
+
+## 11. Run automated pytest tests
+
+Run:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+The tests use pytest's `tmp_path` fixture to create separate temporary folders. They cover hashing, missing files, nested folders, baseline JSON, unchanged folders, ignore patterns, and added/modified/deleted comparisons.
+
+## 12. Optional commands
+
+Continuous monitoring:
+
+```powershell
+py filewatch.py watch --interval 5
+```
+
+Stop monitoring with `Ctrl+C`.
+
+Generate a Markdown report from recorded events:
+
+```powershell
+py filewatch.py report
+```
+
+The optional local dashboard is in `app.py`. To run it, install Flask using:
+
+```powershell
+py -m pip install -r requirements.txt
+py app.py
+```
+
+Open `http://127.0.0.1:5000` in your browser.
+
+## 13. Ethical and legal notice
+
+Only monitor files and folders that you own or have explicit permission to use. Do not scan or test systems without authorization. This project is configured to monitor its own local `test_folder`.
+
+## 14. Internship information
+
+**Program:** SkillMe Cybersecurity Internship  
+**Project:** FileWatch – File Integrity Monitor  
+**Completed topics:** Week 1 – Hashing Files in Python; Week 2 – Baseline and Change Detection  
+**Author:** Geta Goadie
