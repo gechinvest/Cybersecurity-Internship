@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FileWatch: a small, local file-integrity monitoring project."""
+"""FileWatch: a local SHA-256 file-integrity monitor."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import hashlib
 import json
 import logging
 import os
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -21,29 +22,41 @@ DEFAULT_CONFIG = BASE_DIR / "config.json"
 DEFAULT_LOG = BASE_DIR / "filewatch.log"
 CHUNK_SIZE = 4096
 
+ANSI = {
+    "green": "\033[92m",
+    "yellow": "\033[93m",
+    "red": "\033[91m",
+    "reset": "\033[0m",
+}
+
 
 def timestamp() -> str:
-    """Return a timezone-aware timestamp suitable for logs and reports."""
+    """Return a local timezone-aware timestamp for log records."""
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
 
 def get_logger(log_path: Path | str) -> logging.Logger:
-    """Create a JSON-lines logger for the requested log file."""
+    """Get a logger that writes one JSON object per line."""
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger(f"filewatch.{path.resolve()}")
     logger.setLevel(logging.INFO)
     logger.propagate = False
-    if not logger.handlers:
+    if not any(isinstance(handler, logging.FileHandler) for handler in logger.handlers):
         handler = logging.FileHandler(path, encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(message)s"))
         logger.addHandler(handler)
     return logger
 
 
-def log_event(log_path: Path | str, event: str, path: str | None = None,
-              message: str | None = None, **details: Any) -> None:
-    """Append one structured JSON event to the log."""
+def log_event(
+    log_path: Path | str,
+    event: str,
+    path: str | None = None,
+    message: str | None = None,
+    **details: Any,
+) -> None:
+    """Append a timestamped structured JSON event using logging."""
     record: dict[str, Any] = {"timestamp": timestamp(), "event": event}
     if path is not None:
         record["path"] = path
@@ -68,7 +81,6 @@ def read_events(log_path: Path | str = DEFAULT_LOG) -> list[dict[str, Any]]:
                     if isinstance(item, dict):
                         events.append(item)
                 except json.JSONDecodeError:
-                    # Ignore a malformed line rather than breaking the dashboard.
                     continue
     except OSError as error:
         print(f"[ERROR] Cannot read log {path}: {error}")
@@ -76,7 +88,7 @@ def read_events(log_path: Path | str = DEFAULT_LOG) -> list[dict[str, Any]]:
 
 
 def hash_file(path: Path | str) -> str | None:
-    """Calculate a file's SHA-256 digest using bounded-memory chunks."""
+    """Calculate a file's SHA-256 digest in 4096-byte chunks."""
     file_path = Path(path)
     digest = hashlib.sha256()
     try:
@@ -88,11 +100,12 @@ def hash_file(path: Path | str) -> str | None:
                 digest.update(chunk)
         return digest.hexdigest()
     except OSError:
+        # Files may be locked, permission-restricted, or removed during a scan.
         return None
 
 
 def load_config(config_path: Path | str = DEFAULT_CONFIG) -> dict[str, Any]:
-    """Load ignore patterns. Missing config means no additional ignore rules."""
+    """Load ignore patterns. A missing config means no extra ignore rules."""
     path = Path(config_path)
     if not path.exists():
         return {"ignore_patterns": []}
@@ -104,25 +117,33 @@ def load_config(config_path: Path | str = DEFAULT_CONFIG) -> dict[str, Any]:
     if not isinstance(config, dict):
         raise ValueError("Configuration must be a JSON object.")
     patterns = config.get("ignore_patterns", [])
-    if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
+    if not isinstance(patterns, list) or not all(isinstance(item, str) for item in patterns):
         raise ValueError("'ignore_patterns' must be a list of strings.")
     return {"ignore_patterns": patterns}
 
 
 def is_ignored(relative_path: str, patterns: list[str]) -> bool:
-    """Match ignore patterns against a relative path and its path components."""
+    """Match ignore patterns against a path and each path component."""
     posix_path = PurePosixPath(relative_path)
-    for pattern in patterns:
-        if fnmatch.fnmatchcase(relative_path, pattern):
-            return True
-        if any(fnmatch.fnmatchcase(part, pattern) for part in posix_path.parts):
-            return True
-    return False
+    return any(
+        fnmatch.fnmatchcase(relative_path, pattern)
+        or any(fnmatch.fnmatchcase(part, pattern) for part in posix_path.parts)
+        for pattern in patterns
+    )
 
 
-def scan_folder(folder: Path | str, ignore_patterns: list[str] | None = None,
-                log_path: Path | str | None = None) -> dict[str, str]:
-    """Return {relative_posix_path: sha256} for readable files under folder."""
+def scan_folder(
+    folder: Path | str,
+    ignore_patterns: list[str] | None = None,
+    log_path: Path | str | None = None,
+    known_snapshot: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Return relative POSIX paths mapped to SHA-256 hashes.
+
+    If a known file cannot be read in a monitoring scan, retain its previous
+    digest for this scan. This avoids falsely reporting a temporary read error
+    as a deletion. A genuinely missing file is detected on the next scan.
+    """
     root = Path(folder).expanduser().resolve()
     if not root.is_dir():
         raise ValueError(f"Folder does not exist or is not a directory: {root}")
@@ -130,12 +151,25 @@ def scan_folder(folder: Path | str, ignore_patterns: list[str] | None = None,
     patterns = ignore_patterns or []
     snapshot: dict[str, str] = {}
 
-    def on_walk_error(error: OSError) -> None:
-        error_name = str(getattr(error, "filename", "") or root)
+    def report_scan_error(error: OSError, relative_name: str) -> None:
+        print(f"[WARNING] Cannot scan {relative_name}: {error}")
         if log_path is not None:
-            log_event(log_path, "error", path=error_name,
-                      message=f"Folder could not be scanned: {error}")
-        print(f"[WARNING] Cannot scan {error_name}: {error}")
+            log_event(log_path, "error", path=relative_name, message=str(error))
+
+    def on_walk_error(error: OSError) -> None:
+        failed_path = Path(getattr(error, "filename", None) or root)
+        try:
+            relative_name = failed_path.resolve().relative_to(root).as_posix()
+        except (OSError, ValueError):
+            relative_name = "."
+        report_scan_error(error, relative_name)
+        # If an entire directory could not be entered, retain previously known
+        # entries below it so a temporary permission error does not look deleted.
+        if known_snapshot:
+            prefix = relative_name.rstrip("/")
+            for old_path, old_hash in known_snapshot.items():
+                if prefix == "." or old_path == prefix or old_path.startswith(prefix + "/"):
+                    snapshot.setdefault(old_path, old_hash)
 
     for current_root, directory_names, file_names in os.walk(
         root, topdown=True, onerror=on_walk_error, followlinks=False
@@ -150,36 +184,40 @@ def scan_folder(folder: Path | str, ignore_patterns: list[str] | None = None,
         for file_name in file_names:
             file_path = current / file_name
             relative_name = file_path.relative_to(root).as_posix()
-            if is_ignored(relative_name, patterns):
+            if is_ignored(relative_name, patterns) or file_path.is_symlink():
                 continue
             file_hash = hash_file(file_path)
             if file_hash is None:
-                print(f"[WARNING] Cannot read file: {relative_name}")
-                if log_path is not None:
-                    log_event(log_path, "error", path=relative_name,
-                              message="File could not be read; it may be missing or permission-restricted.")
+                report_scan_error(
+                    OSError("File could not be read; it may be locked, missing, or permission-restricted."),
+                    relative_name,
+                )
+                if known_snapshot and relative_name in known_snapshot:
+                    snapshot[relative_name] = known_snapshot[relative_name]
                 continue
             snapshot[relative_name] = file_hash
 
     return dict(sorted(snapshot.items()))
 
 
+def filter_ignored_snapshot(snapshot: dict[str, str], patterns: list[str]) -> dict[str, str]:
+    """Remove paths that are now ignored so ignore rules never raise alerts."""
+    return {path: digest for path, digest in snapshot.items() if not is_ignored(path, patterns)}
+
+
 def compare_snapshots(previous: dict[str, str], current: dict[str, str]) -> dict[str, list[str]]:
-    """Classify paths as added, modified, or deleted."""
-    previous_paths = set(previous)
-    current_paths = set(current)
+    """Classify relative paths as added, modified, or deleted."""
+    old_paths = set(previous)
+    new_paths = set(current)
     return {
-        "added": sorted(current_paths - previous_paths),
-        "modified": sorted(
-            path for path in previous_paths & current_paths
-            if previous[path] != current[path]
-        ),
-        "deleted": sorted(previous_paths - current_paths),
+        "added": sorted(new_paths - old_paths),
+        "modified": sorted(path for path in old_paths & new_paths if previous[path] != current[path]),
+        "deleted": sorted(old_paths - new_paths),
     }
 
 
 def save_baseline(snapshot: dict[str, str], baseline_path: Path | str = DEFAULT_BASELINE) -> None:
-    """Save a portable baseline containing relative paths and SHA-256 hashes."""
+    """Save a portable baseline using relative paths and SHA-256 hashes."""
     destination = Path(baseline_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     document = {
@@ -203,47 +241,57 @@ def load_baseline(baseline_path: Path | str = DEFAULT_BASELINE) -> dict[str, str
             document = json.load(handle)
     except FileNotFoundError as error:
         raise FileNotFoundError(
-            f"Baseline not found: {path}. Create it first with: python3 filewatch.py baseline"
+            f"Baseline not found: {path}. Create it first with: python filewatch.py baseline"
         ) from error
     except (OSError, json.JSONDecodeError) as error:
         raise ValueError(f"Cannot read baseline {path}: {error}") from error
 
     files = document.get("files") if isinstance(document, dict) else None
     if not isinstance(files, dict) or not all(
-        isinstance(name, str) and isinstance(digest, str)
-        for name, digest in files.items()
+        isinstance(name, str) and isinstance(digest, str) for name, digest in files.items()
     ):
         raise ValueError("Baseline format is invalid: expected a 'files' object of path/hash pairs.")
     return files
 
 
+def terminal_color(text: str, color: str) -> str:
+    """Color alert text only when stdout is an interactive terminal."""
+    if not sys.stdout.isatty():
+        return text
+    return f"{ANSI[color]}{text}{ANSI['reset']}"
+
+
 def print_changes(changes: dict[str, list[str]], log_path: Path | str) -> int:
-    """Print and log changes. Return the total number of changed paths."""
+    """Print and log changes. Return the number of changed paths."""
     total = sum(len(paths) for paths in changes.values())
     if total == 0:
         print("[OK] No changes detected. Files match the saved baseline.")
         log_event(log_path, "check", message="No changes detected.")
         return 0
 
-    labels = (("added", "ADDED"), ("modified", "MODIFIED"), ("deleted", "DELETED"))
+    labels = (
+        ("added", "ADDED", "green"),
+        ("modified", "MODIFIED", "yellow"),
+        ("deleted", "DELETED", "red"),
+    )
     print("\n========== FILEWATCH CHANGE REPORT ==========")
-    for key, label in labels:
+    for key, label, color in labels:
         print(f"\n{label} ({len(changes[key])})")
         if not changes[key]:
             print("  None")
         for relative_path in changes[key]:
-            print(f"  [ALERT] {relative_path}")
+            alert = terminal_color(f"  [ALERT] {relative_path}", color)
+            print(alert)
             log_event(log_path, key, path=relative_path)
     print("\n=============================================")
     return total
 
 
 def command_hash(args: argparse.Namespace) -> int:
-    config = load_config(args.config)
-    folder = Path(args.folder)
     try:
-        snapshot = scan_folder(folder, config["ignore_patterns"], args.log)
-    except ValueError as error:
+        config = load_config(args.config)
+        snapshot = scan_folder(args.folder, config["ignore_patterns"], args.log)
+    except (ValueError, OSError) as error:
         print(f"[ERROR] {error}")
         return 1
     if not snapshot:
@@ -273,12 +321,12 @@ def command_check(args: argparse.Namespace) -> int:
     try:
         previous = load_baseline(args.baseline)
         config = load_config(args.config)
-        current = scan_folder(args.folder, config["ignore_patterns"], args.log)
-    except (ValueError, FileNotFoundError) as error:
+        previous = filter_ignored_snapshot(previous, config["ignore_patterns"])
+        current = scan_folder(args.folder, config["ignore_patterns"], args.log, previous)
+    except (ValueError, FileNotFoundError, OSError) as error:
         print(f"[ERROR] {error}")
         return 1
-    changes = compare_snapshots(previous, current)
-    print_changes(changes, args.log)
+    print_changes(compare_snapshots(previous, current), args.log)
     return 0
 
 
@@ -286,7 +334,8 @@ def command_watch(args: argparse.Namespace) -> int:
     try:
         previous = load_baseline(args.baseline)
         config = load_config(args.config)
-    except (ValueError, FileNotFoundError) as error:
+        previous = filter_ignored_snapshot(previous, config["ignore_patterns"])
+    except (ValueError, FileNotFoundError, OSError) as error:
         print(f"[ERROR] {error}")
         return 1
 
@@ -294,12 +343,25 @@ def command_watch(args: argparse.Namespace) -> int:
     print(f"[INFO] Folder: {Path(args.folder).resolve()}")
     print(f"[INFO] Check interval: {args.interval:g} seconds")
     print("[INFO] Press Ctrl+C to stop. Monitor only folders you own or are authorized to monitor.\n")
-    log_event(args.log, "watch_started", message="Continuous monitoring started.",
-              interval_seconds=args.interval)
+    log_event(args.log, "watch_started", message="Continuous monitoring started.", interval_seconds=args.interval)
 
     try:
         while True:
-            current = scan_folder(args.folder, config["ignore_patterns"], args.log)
+            try:
+                current = scan_folder(
+                    args.folder,
+                    config["ignore_patterns"],
+                    args.log,
+                    known_snapshot=previous,
+                )
+            except (ValueError, OSError) as error:
+                # A transient folder-level error is logged and retried on the
+                # next interval instead of terminating the monitoring loop.
+                print(f"[WARNING] Scan error; monitoring will retry: {error}")
+                log_event(args.log, "error", message=f"Scan error; will retry: {error}")
+                time.sleep(args.interval)
+                continue
+
             changes = compare_snapshots(previous, current)
             if sum(len(paths) for paths in changes.values()):
                 print_changes(changes, args.log)
@@ -309,10 +371,7 @@ def command_watch(args: argparse.Namespace) -> int:
         print("\n[OK] Monitoring stopped safely by the user.")
         log_event(args.log, "watch_stopped", message="Monitoring stopped with Ctrl+C.")
         return 0
-    except (ValueError, OSError) as error:
-        print(f"[ERROR] Monitoring stopped: {error}")
-        log_event(args.log, "error", message=f"Monitoring stopped: {error}")
-        return 1
+
 
 
 def command_report(args: argparse.Namespace) -> int:
@@ -322,21 +381,11 @@ def command_report(args: argparse.Namespace) -> int:
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     lines = [
-        "# FileWatch Integrity Report",
-        "",
-        f"Generated: {timestamp()}",
-        f"Source log: `{Path(args.log)}`",
-        "",
-        "## Event summary",
-        "",
-        "| Event | Count |",
-        "|---|---:|",
+        "# FileWatch Integrity Report", "", f"Generated: {timestamp()}",
+        f"Source log: `{Path(args.log)}`", "", "## Event summary", "",
+        "| Event | Count |", "|---|---:|",
         *(f"| {name.title()} | {count} |" for name, count in counts.items()),
-        "",
-        "## Recent events",
-        "",
-        "| Timestamp | Event | File / message |",
-        "|---|---|---|",
+        "", "## Recent events", "", "| Timestamp | Event | File / message |", "|---|---|---|",
     ]
     for item in events[-100:]:
         detail = item.get("path") or item.get("message") or "—"
@@ -345,16 +394,12 @@ def command_report(args: argparse.Namespace) -> int:
     if not events:
         lines.append("| — | No events | Run `check` or `watch` to create log entries. |")
     lines.extend([
-        "",
-        "## Interpretation and limitations",
-        "",
+        "", "## Interpretation and limitations", "",
         "- SHA-256 detects content changes but does not identify who changed a file.",
-        "- A baseline stored beside the monitored files could be altered by someone with access; keep a protected copy elsewhere for stronger assurance.",
-        "- A polling monitor can miss a file that is created and deleted between scans; use a shorter interval or an OS event-monitoring service where appropriate.",
-        "- Files the current user cannot read are reported as errors and are not included in that scan.",
-        "",
-        "This report is for files and folders you own or are explicitly authorized to monitor.",
-        "",
+        "- Keep a protected copy of the baseline for stronger assurance.",
+        "- Polling can miss a file created and deleted between scans; use an interval suited to your needs.",
+        "- Files unreadable during a scan are logged as errors; known files are retained for that scan to avoid false deletion alerts.",
+        "", "Only monitor files and folders you own or are authorized to monitor.", "",
     ])
     output.write_text("\n".join(lines), encoding="utf-8")
     print(f"[OK] Integrity report generated: {output}")

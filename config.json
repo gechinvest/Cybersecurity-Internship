@@ -3,6 +3,8 @@
     "*.tmp",
     ".git",
     "__pycache__",
-    ".venv"
+    ".venv",
+    "*.swp",
+    "*~"
   ]
 }
